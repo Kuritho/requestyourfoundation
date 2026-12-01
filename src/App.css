@@ -5083,3 +5083,30 @@ body {
   0%, 100% { transform: scale(1); box-shadow: 0 0 20px rgba(198, 40, 40, 0.8); }
   50% { transform: scale(1.02); box-shadow: 0 0 40px rgba(198, 40, 40, 1); }
 }
+
+/* ============================================
+   POST-CLEANUP ADJUSTMENTS
+   ============================================ */
+
+/* Ensure welcome subtitle wraps nicely on admin */
+.admin-welcome .welcome-subtitle {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+/* Tighten admin tab content spacing */
+.admin-tab-content {
+  margin-top: 8px;
+}
+
+/* Notification badge on nav */
+.notification-badge {
+  margin-left: auto;
+}
+
+/* Hide any residual lock/fingerprint class use safely */
+.alarm-banner,
+.fp-register-card,
+.admin-fingerprints,
+.admin-alarms {
+  display: none !important;
+}

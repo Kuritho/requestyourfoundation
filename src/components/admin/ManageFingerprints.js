@@ -12,48 +12,32 @@ const ManageFingerprints = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // ============================================
-  // FETCH
-  // ============================================
   const fetchFingerprints = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('fingerprints')
-        .select('*')
-        .order('fingerprint_id', { ascending: true });
-      if (error) throw error;
-      setFingerprints(data || []);
-    } catch (err) {
-      console.error('Error fetching fingerprints:', err);
-    }
+    const { data, error } = await supabase
+      .from('fingerprints')
+      .select('*')
+      .order('fingerprint_id', { ascending: true });
+    if (error) setError(error.message);
+    else setFingerprints(data || []);
   };
 
   const fetchLogs = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('fingerprint_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (error) throw error;
-      setLogs(data || []);
-    } catch (err) {
-      console.error('Error fetching logs:', err);
-    }
+    const { data } = await supabase
+      .from('lock_events')
+      .select('*')
+      .in('event_type', ['LOCK_OPENED', 'FP_REGISTERED', 'FP_NO_MATCH'])
+      .order('created_at', { ascending: false })
+      .limit(100);
+    setLogs(data || []);
   };
 
   const fetchDevice = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('fingerprint_device')
-        .select('*')
-        .eq('id', 1)
-        .single();
-      if (error) throw error;
-      setDevice(data);
-    } catch (err) {
-      console.error('Error fetching device:', err);
-    }
+    const { data } = await supabase
+      .from('lock_status')
+      .select('device_online, last_heartbeat')
+      .eq('id', 1)
+      .single();
+    setDevice(data);
   };
 
   useEffect(() => {
@@ -63,134 +47,97 @@ const ManageFingerprints = () => {
     };
     loadAll();
 
-    const fpChannel = supabase
+    const fpCh = supabase
       .channel('fingerprints-changes')
-      .on(
-        'postgres_changes',
+      .on('postgres_changes',
         { event: '*', schema: 'public', table: 'fingerprints' },
-        () => fetchFingerprints()
-      )
+        () => fetchFingerprints())
       .subscribe();
 
-    const logChannel = supabase
-      .channel('fingerprint-logs-changes')
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'fingerprint_logs' },
-        (payload) => {
-          setLogs((prev) => [payload.new, ...prev].slice(0, 100));
-        }
-      )
+    const logCh = supabase
+      .channel('lock-events-fp')
+      .on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'lock_events' },
+        () => fetchLogs())
       .subscribe();
 
-    const deviceChannel = supabase
-      .channel('fingerprint-device-changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'fingerprint_device' },
-        (payload) => setDevice(payload.new)
-      )
+    const devCh = supabase
+      .channel('lock-status-fp')
+      .on('postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'lock_status' },
+        () => fetchDevice())
       .subscribe();
 
     return () => {
-      supabase.removeChannel(fpChannel);
-      supabase.removeChannel(logChannel);
-      supabase.removeChannel(deviceChannel);
+      supabase.removeChannel(fpCh);
+      supabase.removeChannel(logCh);
+      supabase.removeChannel(devCh);
     };
   }, []);
 
-  // ============================================
-  // ACTIONS
-  // ============================================
   const handleSaveName = async (fp) => {
     if (!editName.trim()) {
       setError('Name cannot be empty');
       return;
     }
     setError('');
-    try {
-      const { error } = await supabase
-        .from('fingerprints')
-        .update({ display_name: editName.trim() })
-        .eq('id', fp.id);
-      if (error) throw error;
-      setSuccess('✅ Name updated!');
-      setEditingId(null);
-      setEditName('');
-      fetchFingerprints();
-      setTimeout(() => setSuccess(''), 2000);
-    } catch (err) {
-      setError(err.message);
-    }
+    const { error } = await supabase
+      .from('fingerprints')
+      .update({ display_name: editName.trim() })
+      .eq('id', fp.id);
+    if (error) { setError(error.message); return; }
+    setSuccess('✅ Name updated!');
+    setEditingId(null);
+    setEditName('');
+    fetchFingerprints();
+    setTimeout(() => setSuccess(''), 2000);
   };
 
   const handleToggleActive = async (fp) => {
-    try {
-      const { error } = await supabase
-        .from('fingerprints')
-        .update({ is_active: !fp.is_active })
-        .eq('id', fp.id);
-      if (error) throw error;
-      fetchFingerprints();
-    } catch (err) {
-      setError(err.message);
-    }
+    const { error } = await supabase
+      .from('fingerprints')
+      .update({ is_active: !fp.is_active })
+      .eq('id', fp.id);
+    if (error) setError(error.message);
+    else fetchFingerprints();
   };
 
   const handleDelete = async (fp) => {
-    if (
-      !window.confirm(
-        `Delete fingerprint #${fp.fingerprint_id} (${fp.display_name})?\n\n` +
-          `Note: This only removes it from the database. ` +
-          `You must also delete it from the sensor via the keypad (Key 3).`
-      )
-    )
-      return;
+    if (!window.confirm(
+      `Delete fingerprint #${fp.fingerprint_id} (${fp.display_name})?\n\n` +
+      `This removes the record from the database. The template stays on the ESP32 until you re-enroll that slot.`
+    )) return;
 
-    try {
-      const { error } = await supabase
-        .from('fingerprints')
-        .delete()
-        .eq('id', fp.id);
-      if (error) throw error;
-      setSuccess('✅ Fingerprint removed');
-      fetchFingerprints();
-      setTimeout(() => setSuccess(''), 2000);
-    } catch (err) {
-      setError(err.message);
-    }
+    const { error } = await supabase.from('fingerprints').delete().eq('id', fp.id);
+    if (error) { setError(error.message); return; }
+    setSuccess('✅ Fingerprint removed');
+    fetchFingerprints();
+    setTimeout(() => setSuccess(''), 2000);
   };
 
-  // ============================================
-  // HELPERS
-  // ============================================
   const isOnline =
     device?.device_online &&
     new Date() - new Date(device.last_heartbeat) < 60000;
 
   const getEventBadge = (type) => {
     const map = {
-      SCAN_SUCCESS: 'event-access_granted',
-      SCAN_FAILED: 'event-access_denied',
-      REGISTERED: 'event-gate_opened',
-      DELETED: 'event-alarm_triggered',
-      DEVICE_ONLINE: 'event-system_online',
-      DEVICE_OFFLINE: 'event-system_offline',
+      LOCK_OPENED: 'event-access_granted',
+      FP_REGISTERED: 'event-gate_opened',
+      FP_NO_MATCH: 'event-access_denied',
     };
     return `event-badge ${map[type] || 'event-system_online'}`;
   };
 
-  const filteredLogs =
-    filter === 'all' ? logs : logs.filter((l) => l.event_type === filter);
+  const filteredLogs = filter === 'all'
+    ? logs
+    : logs.filter((l) => l.event_type === filter);
 
-  if (loading) {
-    return (
-      <div className="loading-container">
-        <div className="loading-spinner"></div>
-        <p>Loading fingerprint data...</p>
-      </div>
-    );
-  }
+  if (loading) return (
+    <div className="loading-container">
+      <div className="loading-spinner" />
+      <p>Loading fingerprint data...</p>
+    </div>
+  );
 
   return (
     <div className="admin-fingerprints">
@@ -202,27 +149,20 @@ const ManageFingerprints = () => {
       {error && <div className="error-message">❌ {error}</div>}
       {success && <div className="success-message">{success}</div>}
 
-      {/* ============================================ */}
-      {/* STATUS CARDS */}
-      {/* ============================================ */}
-      <div className="stats-grid admin-stats-grid" style={{ marginBottom: '28px' }}>
+      <div className="stats-grid admin-stats-grid" style={{ marginBottom: 28 }}>
         <div className={`stat-card admin-stat-card ${isOnline ? '' : 'restricted'}`}>
           <div className="stat-icon">{isOnline ? '🟢' : '🔴'}</div>
           <div className="stat-info">
             <h3>{isOnline ? 'Online' : 'Offline'}</h3>
             <p>Device Status</p>
-            <span className={`stat-change ${isOnline ? 'positive' : 'danger'}`}>
-              {isOnline ? 'Connected' : 'No signal'}
-            </span>
           </div>
         </div>
 
         <div className="stat-card admin-stat-card">
           <div className="stat-icon">👆</div>
           <div className="stat-info">
-            <h3>{device?.total_registered || fingerprints.length}</h3>
+            <h3>{fingerprints.length}</h3>
             <p>Total Registered</p>
-            <span className="stat-change positive">On sensor</span>
           </div>
         </div>
 
@@ -231,7 +171,6 @@ const ManageFingerprints = () => {
           <div className="stat-info">
             <h3>{logs.length}</h3>
             <p>Recent Events</p>
-            <span className="stat-change positive">Last 100</span>
           </div>
         </div>
 
@@ -248,91 +187,58 @@ const ManageFingerprints = () => {
         </div>
       </div>
 
-      {/* ============================================ */}
-      {/* REGISTERED FINGERPRINTS */}
-      {/* ============================================ */}
       <div className="fingerprint-users-section">
         <h3>👆 Registered Fingerprints</h3>
         {fingerprints.length === 0 ? (
           <div className="empty-state">
             <span className="empty-icon">👆</span>
             <h3>No fingerprints registered yet</h3>
-            <p>
-              Press the REGISTER key (1) on the ESP32 or use the "My
-              Fingerprint" page to add fingerprints.
-            </p>
+            <p>Press the REGISTER key (1) on the ESP32 to add fingerprints.</p>
           </div>
         ) : (
           <div className="fingerprint-grid">
             {fingerprints.map((fp) => (
-              <div
-                key={fp.id}
-                className="fingerprint-card"
-                style={{ opacity: fp.is_active ? 1 : 0.5 }}
-              >
+              <div key={fp.id} className="fingerprint-card"
+                style={{ opacity: fp.is_active ? 1 : 0.5 }}>
                 <div className="fp-id">#{fp.fingerprint_id}</div>
                 <div className="fp-info">
                   {editingId === fp.id ? (
-                    <div style={{ display: 'flex', gap: '4px', width: '100%' }}>
+                    <div style={{ display: 'flex', gap: 4, width: '100%' }}>
                       <input
                         type="text"
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
-                        onKeyDown={(e) =>
-                          e.key === 'Enter' && handleSaveName(fp)
-                        }
+                        onKeyDown={(e) => e.key === 'Enter' && handleSaveName(fp)}
                         autoFocus
-                        style={{
-                          flex: 1,
-                          padding: '4px 8px',
-                          fontSize: '12px',
-                          borderRadius: '4px',
-                          border: '1px solid var(--primary)',
-                        }}
+                        style={{ flex: 1, padding: '4px 8px', fontSize: 12, borderRadius: 4, border: '1px solid var(--primary)' }}
                       />
-                      <button
-                        onClick={() => handleSaveName(fp)}
-                        style={{ padding: '4px 8px', fontSize: '11px' }}
-                      >
-                        ✓
-                      </button>
+                      <button onClick={() => handleSaveName(fp)} style={{ padding: '4px 8px', fontSize: 11 }}>✓</button>
                     </div>
                   ) : (
                     <>
                       <strong>{fp.display_name}</strong>
-                      <span
-                        className={`role-badge badge-${
-                          fp.role === 'admin' ? 'admin' : 'user'
-                        }`}
-                      >
+                      <span className={`role-badge badge-${fp.role === 'admin' ? 'admin' : 'user'}`}>
                         {fp.role}
                       </span>
+                      {fp.last_used_at && (
+                        <span style={{ fontSize: 11, color: 'var(--medium-gray)' }}>
+                          Last used: {new Date(fp.last_used_at).toLocaleString()}
+                        </span>
+                      )}
                     </>
                   )}
                 </div>
                 <div className="fp-actions">
-                  <button
-                    title="Rename"
-                    onClick={() => {
-                      setEditingId(fp.id);
-                      setEditName(fp.display_name);
-                    }}
-                  >
-                    ✏️
-                  </button>
-                  <button
-                    title={fp.is_active ? 'Disable' : 'Enable'}
-                    onClick={() => handleToggleActive(fp)}
-                  >
+                  <button title="Rename" onClick={() => {
+                    setEditingId(fp.id);
+                    setEditName(fp.display_name);
+                  }}>✏️</button>
+                  <button title={fp.is_active ? 'Disable' : 'Enable'}
+                    onClick={() => handleToggleActive(fp)}>
                     {fp.is_active ? '🚫' : '✅'}
                   </button>
-                  <button
-                    title="Delete"
-                    onClick={() => handleDelete(fp)}
-                    style={{ color: 'var(--error)' }}
-                  >
-                    🗑️
-                  </button>
+                  <button title="Delete" onClick={() => handleDelete(fp)}
+                    style={{ color: 'var(--error)' }}>🗑️</button>
                 </div>
               </div>
             ))}
@@ -340,44 +246,21 @@ const ManageFingerprints = () => {
         )}
       </div>
 
-      {/* ============================================ */}
-      {/* DEVICE MANAGEMENT */}
-      {/* ============================================ */}
-      <ManageDevices />
-
-      {/* ============================================ */}
-      {/* FILTER */}
-      {/* ============================================ */}
-      <div className="log-filter" style={{ marginTop: '28px' }}>
-        <button
-          className={filter === 'all' ? 'active' : ''}
-          onClick={() => setFilter('all')}
-        >
+      <div className="log-filter" style={{ marginTop: 28 }}>
+        <button className={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>
           All ({logs.length})
         </button>
-        <button
-          className={filter === 'REGISTERED' ? 'active' : ''}
-          onClick={() => setFilter('REGISTERED')}
-        >
+        <button className={filter === 'FP_REGISTERED' ? 'active' : ''} onClick={() => setFilter('FP_REGISTERED')}>
           ✅ Registered
         </button>
-        <button
-          className={filter === 'SCAN_SUCCESS' ? 'active' : ''}
-          onClick={() => setFilter('SCAN_SUCCESS')}
-        >
-          👆 Scans
+        <button className={filter === 'LOCK_OPENED' ? 'active' : ''} onClick={() => setFilter('LOCK_OPENED')}>
+          🔓 Unlocks
         </button>
-        <button
-          className={filter === 'SCAN_FAILED' ? 'active' : ''}
-          onClick={() => setFilter('SCAN_FAILED')}
-        >
+        <button className={filter === 'FP_NO_MATCH' ? 'active' : ''} onClick={() => setFilter('FP_NO_MATCH')}>
           ❌ Failed
         </button>
       </div>
 
-      {/* ============================================ */}
-      {/* LOGS */}
-      {/* ============================================ */}
       <div className="requests-table-container">
         <table className="requests-table">
           <thead>
@@ -391,268 +274,27 @@ const ManageFingerprints = () => {
           </thead>
           <tbody>
             {filteredLogs.length === 0 ? (
-              <tr>
-                <td
-                  colSpan="5"
-                  style={{ textAlign: 'center', padding: '32px' }}
-                >
-                  No events yet
+              <tr><td colSpan={5} style={{ textAlign: 'center', padding: 32 }}>No events yet</td></tr>
+            ) : filteredLogs.map((log) => (
+              <tr key={log.id}>
+                <td>
+                  <div className="date-info">
+                    <div className="date-main">{new Date(log.created_at).toLocaleDateString()}</div>
+                    <div className="date-time">{new Date(log.created_at).toLocaleTimeString()}</div>
+                  </div>
                 </td>
+                <td><span className={getEventBadge(log.event_type)}>{log.event_type.replace(/_/g, ' ')}</span></td>
+                <td>
+                  <strong>{log.display_name || '—'}</strong>
+                  {log.fingerprint_id > 0 && <span className="fp-id-badge"> #{log.fingerprint_id}</span>}
+                </td>
+                <td><small style={{ color: 'var(--medium-gray)' }}>{log.device_id || '—'}</small></td>
+                <td>{log.details || '—'}</td>
               </tr>
-            ) : (
-              filteredLogs.map((log) => (
-                <tr key={log.id}>
-                  <td>
-                    <div className="date-info">
-                      <div className="date-main">
-                        {new Date(log.created_at).toLocaleDateString()}
-                      </div>
-                      <div className="date-time">
-                        {new Date(log.created_at).toLocaleTimeString()}
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    <span className={getEventBadge(log.event_type)}>
-                      {log.event_type.replace(/_/g, ' ')}
-                    </span>
-                  </td>
-                  <td>
-                    <strong>{log.display_name || '—'}</strong>
-                    {log.fingerprint_id > 0 && (
-                      <span className="fp-id-badge">
-                        {' '}
-                        #{log.fingerprint_id}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <small style={{ color: 'var(--medium-gray)' }}>
-                      {log.device_id || '—'}
-                    </small>
-                  </td>
-                  <td>{log.details || '—'}</td>
-                </tr>
-              ))
-            )}
+            ))}
           </tbody>
         </table>
       </div>
-    </div>
-  );
-};
-
-// ============================================
-// DEVICE MANAGEMENT SUB-COMPONENT
-// ============================================
-const ManageDevices = () => {
-  const [devices, setDevices] = useState([]);
-  const [editingDevice, setEditingDevice] = useState(null);
-  const [form, setForm] = useState({ id: '', display_name: '', location: '' });
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-
-  const fetchDevices = async () => {
-    const { data } = await supabase
-      .from('fingerprint_devices')
-      .select('*')
-      .order('display_name');
-    setDevices(data || []);
-  };
-
-  useEffect(() => {
-    fetchDevices();
-    const channel = supabase
-      .channel('devices-admin')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'fingerprint_devices' },
-        () => fetchDevices()
-      )
-      .subscribe();
-    return () => supabase.removeChannel(channel);
-  }, []);
-
-  const handleSave = async (e) => {
-    e.preventDefault();
-    setError('');
-    setSuccess('');
-
-    if (!form.id.trim() || !form.display_name.trim()) {
-      setError('ID and Display Name are required');
-      return;
-    }
-
-    try {
-      if (editingDevice) {
-        const { error } = await supabase
-          .from('fingerprint_devices')
-          .update({
-            display_name: form.display_name,
-            location: form.location,
-          })
-          .eq('id', editingDevice.id);
-        if (error) throw error;
-        setSuccess('✅ Device updated!');
-      } else {
-        const { error } = await supabase
-          .from('fingerprint_devices')
-          .insert([
-            {
-              id: form.id.trim(),
-              display_name: form.display_name.trim(),
-              location: form.location.trim(),
-            },
-          ]);
-        if (error) throw error;
-        setSuccess('✅ Device added!');
-      }
-
-      setForm({ id: '', display_name: '', location: '' });
-      setEditingDevice(null);
-      fetchDevices();
-      setTimeout(() => setSuccess(''), 2000);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const handleDelete = async (device) => {
-    if (
-      !window.confirm(
-        `Delete device "${device.display_name}"?\n\nNote: The ESP32 will keep using this ID but won't appear in the picker.`
-      )
-    )
-      return;
-    try {
-      await supabase.from('fingerprint_devices').delete().eq('id', device.id);
-      fetchDevices();
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const handleEdit = (device) => {
-    setEditingDevice(device);
-    setForm({
-      id: device.id,
-      display_name: device.display_name,
-      location: device.location || '',
-    });
-  };
-
-  return (
-    <div className="fingerprint-users-section" style={{ marginTop: '28px' }}>
-      <h3>🖥️ Registered Devices</h3>
-      <p
-        style={{
-          color: 'var(--medium-gray)',
-          fontSize: '13px',
-          marginBottom: '16px',
-        }}
-      >
-        Each physical ESP32 must be registered here with its matching ID. The ID
-        in this table must match the <code>DEVICE_ID</code> constant in your
-        ESP32 code.
-      </p>
-
-      {error && <div className="error-message">❌ {error}</div>}
-      {success && <div className="success-message">✅ {success}</div>}
-
-      <form
-        onSubmit={handleSave}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr 1fr auto',
-          gap: '10px',
-          marginBottom: '20px',
-        }}
-      >
-        <input
-          type="text"
-          placeholder="Device ID (e.g., esp32-fingerprint-01)"
-          value={form.id}
-          onChange={(e) => setForm({ ...form, id: e.target.value })}
-          disabled={!!editingDevice}
-          required
-        />
-        <input
-          type="text"
-          placeholder="Display Name"
-          value={form.display_name}
-          onChange={(e) => setForm({ ...form, display_name: e.target.value })}
-          required
-        />
-        <input
-          type="text"
-          placeholder="Location (optional)"
-          value={form.location}
-          onChange={(e) => setForm({ ...form, location: e.target.value })}
-        />
-        <div style={{ display: 'flex', gap: '6px' }}>
-          <button type="submit" className="btn-approve">
-            {editingDevice ? '💾 Save' : '➕ Add'}
-          </button>
-          {editingDevice && (
-            <button
-              type="button"
-              className="btn-decline"
-              onClick={() => {
-                setEditingDevice(null);
-                setForm({ id: '', display_name: '', location: '' });
-              }}
-            >
-              ✕
-            </button>
-          )}
-        </div>
-      </form>
-
-      {devices.length === 0 ? (
-        <p style={{ textAlign: 'center', color: 'var(--medium-gray)' }}>
-          No devices registered yet.
-        </p>
-      ) : (
-        <div className="fingerprint-grid">
-          {devices.map((d) => {
-            const online =
-              d.device_online &&
-              new Date() - new Date(d.last_heartbeat) < 60000;
-            return (
-              <div key={d.id} className="fingerprint-card">
-                <div className="fp-id">{online ? '🟢' : '🔴'}</div>
-                <div className="fp-info">
-                  <strong>{d.display_name}</strong>
-                  <span
-                    style={{ fontSize: '11px', color: 'var(--medium-gray)' }}
-                  >
-                    {d.id}
-                  </span>
-                  {d.location && (
-                    <span
-                      style={{ fontSize: '11px', color: 'var(--medium-gray)' }}
-                    >
-                      📍 {d.location}
-                    </span>
-                  )}
-                </div>
-                <div className="fp-actions">
-                  <button onClick={() => handleEdit(d)} title="Edit">
-                    ✏️
-                  </button>
-                  <button
-                    onClick={() => handleDelete(d)}
-                    title="Delete"
-                    style={{ color: 'var(--error)' }}
-                  >
-                    🗑️
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 };
